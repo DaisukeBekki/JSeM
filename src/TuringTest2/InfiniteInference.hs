@@ -112,7 +112,7 @@ data Rel = Rel {
 
 relations1 :: [Rel]
 relations1 = [
-  Rel "inhabited by" HOUSE FARMER
+  Rel "is inhabited by" HOUSE FARMER
   , Rel "lay in" MALT HOUSE
   , Rel "ate" RAT MALT
   , Rel "killed" CAT RAT
