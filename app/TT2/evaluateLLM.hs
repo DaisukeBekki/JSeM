@@ -6,8 +6,8 @@ import qualified Data.Aeson            as A --aeson
 import qualified Data.Yaml             as Y --yaml
 import qualified Data.ByteString.Char8 as B --bytestring 
 import qualified System.Environment as E -- base
-import qualified Data.Text.Lazy as T     -- text
-import qualified Data.Text.Lazy.IO as T  -- text
+import qualified Data.Text as T     -- text
+import qualified Data.Text.IO as T  -- text
 -- import qualified Shelly as S             -- shelly
 -- import Text.RawString.QQ (r)             -- raw-strings-qq
 -- import Data.Time.LocalTime (getZonedTime) -- time
@@ -16,7 +16,6 @@ import qualified Data.Text.Lazy.IO as T  -- text
 import qualified JSeM.XML as J
 import qualified JSeM as J
 import qualified ML.Exp.Classification.Bounded as NLP --nlp-tools
-
 default(T.Text)
 
 -- | Usage:
@@ -52,8 +51,8 @@ basePath = "./app/TT2/log/"
 
 main :: IO ()
 main = do
-  (fileName:_) <- E.getArgs
-  geminiAnswers <- B.readFile $ basePath ++ "level" ++ fileName ++ ".yaml"
+  (fileName:(model:_)) <- E.getArgs
+  geminiAnswers <- B.readFile $ basePath ++ "level" ++ fileName ++ "." ++ model ++ ".yaml"
   let parsedAnswers = Y.decodeEither' geminiAnswers :: Either Y.ParseException [LLManswer]
   parsedAnswers' <- case parsedAnswers of
                       Left parse_exception -> 
@@ -61,7 +60,7 @@ main = do
                       Right infData -> return infData
   -- print answers
   jsemXML <- T.readFile $ basePath ++ "level" ++ fileName ++ ".xml"
-  parsedJSeM <- J.xml2jsemData $ T.toStrict jsemXML
+  parsedJSeM <- J.xml2jsemData $ jsemXML
   -- print parsedJSeM -- J.JSeMData
   let groundTruth = map (\a -> case J.answer a of
                                  J.YES -> YES
@@ -70,4 +69,4 @@ main = do
                                  ) parsedJSeM
       predictions = map (label . output . inference) parsedAnswers' 
   let pairs = zip predictions groundTruth 
-  T.putStrLn $ T.fromStrict $ NLP.showClassificationReport pairs
+  T.putStrLn $ NLP.showClassificationReport' NLP.TEX 3 pairs
