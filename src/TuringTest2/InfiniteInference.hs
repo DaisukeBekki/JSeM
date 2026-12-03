@@ -13,13 +13,18 @@ module TuringTest2.InfiniteInference (
   inference2prompt,
   nat2int,
   int2nat,
-  infOf
+  infOf,
+  sampleInfOf,
+  samplingIsUniform
   ) where
 
 import Data.Char (toUpper) -- base
 import Data.List (nub)     -- base
 import qualified Data.Text    as T -- text
 import Control.Monad (guard) -- base
+import qualified Data.Set as Set -- containers
+import System.Random (mkStdGen, StdGen) -- random
+import TuringTest2.Choice (MonadChoice(..), Sampler, draw) -- jsem
 import Data.Nat -- natsi
 import JSeM as J -- jsem
 
@@ -148,14 +153,17 @@ quantifiers = [
   , Quantifier "not every" Upward   Downward
   ]
 
-subsumption :: Nat -> [Rel] -> [Subsumption]
-subsumption Z _ = basicSubsumption
+-- | Subsumptions of depth n.  In the list monad, it enumerates them all; in 'Sampler', it draws one.
+-- The relation is chosen among those whose object is the gap of the subsumption below
+-- (the list monad gives the same results in the same order as choosing from all the
+-- relations and then guarding on the object).
+subsumption :: MonadChoice m => Nat -> [Rel] -> m Subsumption
+subsumption Z _ = choose basicSubsumption
 subsumption (S n) rels = do
   sub <- subsumption n rels
-  rel <- rels
+  rel <- choose [r | r <- rels, objCN r == gapCN sub]
   let o = objCN rel
-  guard $ o == gapCN sub
-  Quantifier qname left _ <- quantifiers
+  Quantifier qname left _ <- choose quantifiers
   let (subsetTokens, supersetTokens) = case left of
         Downward -> (superset sub, subset sub)
         Upward   -> (subset sub, superset sub)
@@ -163,14 +171,19 @@ subsumption (S n) rels = do
       supersetN = (relName rel):qname:(cn2text o):("that"):supersetTokens
   return $ Subsumption (S $ lv sub) (phenomenon sub) (sbjCN rel) subsetN supersetN 
   
+-- | All the inferences of depth n, in a fixed order (lazily).
 infOf :: Nat -> [Inference]
-infOf n = do
+infOf = inferenceOf
+
+-- | Inferences of depth n.  In the list monad, it enumerates them all; in 'Sampler', it draws one.
+inferenceOf :: MonadChoice m => Nat -> m Inference
+inferenceOf n = do
   sbjS <- subsumption n relations1
   objS <- subsumption n relations2
   guard $ phenomenon sbjS /= phenomenon objS
   guard $ gapCN sbjS == gapCN objS 
-  Quantifier qname left right <- quantifiers
-  label <- [J.YES, J.UNKNOWN]
+  Quantifier qname left right <- choose quantifiers
+  label <- choose [J.YES, J.UNKNOWN]
   let (sbjset1, sbjset2, objset1, objset2) = 
         case (label, left, right) of
           (YES, Upward, Upward)     -> (subset, superset, subset, superset)
@@ -187,6 +200,34 @@ infOf n = do
              label
              (qname:(cn2text $ gapCN sbjS):("that"):(sbjset1 sbjS) ++ (objset1 objS))
              (qname:(cn2text $ gapCN sbjS):("that"):(sbjset2 sbjS) ++ (objset2 objS))
+
+-- | The draws by 'Sampler' are uniform over 'infOf' when the lengths of the lists chosen from
+-- do not depend on the earlier choices.  The only list whose length could vary is that of the
+-- relations whose object is a given noun: it holds when each noun is the object of the same
+-- number of relations (here, exactly one) in each set of relations.
+samplingIsUniform :: Bool
+samplingIsUniform = all sameCount [relations1, relations2]
+  where nouns = [HOUSE, MALT, RAT, CAT, DOG, COW, MAIDEN, MAN, PRIEST, COCK, CORN, FARMER]
+        sameCount rels = case nub [length [r | r <- rels, objCN r == c] | c <- nouns] of
+                           [_] -> True
+                           _   -> False
+
+-- | Distinct inferences of depth n drawn uniformly at random (without replacement), lazily,
+-- from the seed.  The list ends early when 10,000 draws in a row are all duplicates,
+-- which happens when the depth has fewer inferences than requested.
+sampleInfOf :: Int -> Nat -> [Inference]
+sampleInfOf seed n = go Set.empty (0::Int) (mkStdGen seed)
+  where
+    sampler = inferenceOf n :: Sampler Inference
+    go :: Set.Set (T.Text, T.Text, String) -> Int -> StdGen -> [Inference]
+    go seen dups g
+      | dups >= 10000 = []
+      | otherwise =
+          let (inf, g') = draw sampler g
+              key = (tokens2Text $ premise inf, tokens2Text $ conclusion inf, show $ label inf)
+          in if Set.member key seen
+               then go seen (dups + 1) g'
+               else inf : go (Set.insert key seen) 0 g'
 
 inference2jsem :: Inference -> T.Text
 inference2jsem Inference{..} = T.concat [

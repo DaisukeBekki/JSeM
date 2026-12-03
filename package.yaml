@@ -32,6 +32,7 @@ dependencies:
   - bytestring >= 0.10
   - yaml >= 0.8.3
   - nlp-tools >= 0.2.0
+  - random >= 1.2
 
 library:
   source-dirs: src
@@ -43,6 +44,7 @@ library:
     - JSeM.XML
     - JSeM.Cmd
     - TuringTest2.InfiniteInference
+    - TuringTest2.Choice
     - TuringTest2.Prompt
   other-modules: []
 
@@ -80,6 +82,11 @@ executables:
   generateInf:
     source-dirs:  app/TT2
     main:         generateInfiniteInference.hs
+    ghc-options:  [-threaded, -rtsopts, -with-rtsopts=-N]
+    dependencies: jsem
+  sampleInf:
+    source-dirs:  app/TT2
+    main:         sampleInfiniteInference.hs
     ghc-options:  [-threaded, -rtsopts, -with-rtsopts=-N]
     dependencies: jsem
   evaluateLLM:
