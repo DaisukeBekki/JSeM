@@ -13,8 +13,11 @@ module TuringTest2.InfiniteInference (
   inference2prompt,
   nat2int,
   int2nat,
+  inference2jsemWithViolation,
+  Violation(..),
   infOf,
   sampleInfOf,
+  sampleInfOfWith,
   samplingIsUniform
   ) where
 
@@ -64,10 +67,17 @@ data Subsumption = Subsumption {
   , superset :: [Token]
   } deriving (Eq, Show)
 
+-- | Which sides of an inference have the subsumption the wrong way round for their monotonicity
+-- (so that the premise does not entail the conclusion by monotonicity on that side).
+-- The label is YES only for 'NoSide'.  'infOf' gives 'NoSide' (YES) and 'BothSides' (UNKNOWN):
+-- the UNKNOWN problem is the YES problem with the premise and the conclusion exchanged.
+data Violation = NoSide | SubjectSide | ObjectSide | BothSides deriving (Eq, Show, Read, Enum, Bounded)
+
 data Inference = Inference {
   lvl :: Nat
   , phenomena :: [T.Text]
   , label :: J.JSeMLabel
+  , violation :: Violation
   , premise :: [Token]
   , conclusion :: [Token]
   } deriving (Eq, Show)
@@ -171,35 +181,38 @@ subsumption (S n) rels = do
       supersetN = (relName rel):qname:(cn2text o):("that"):supersetTokens
   return $ Subsumption (S $ lv sub) (phenomenon sub) (sbjCN rel) subsetN supersetN 
   
--- | All the inferences of depth n, in a fixed order (lazily).
+-- | All the inferences of depth n, in a fixed order (lazily): YES ('NoSide') and UNKNOWN ('BothSides').
 infOf :: Nat -> [Inference]
-infOf = inferenceOf
+infOf = inferenceOf [NoSide, BothSides]
 
--- | Inferences of depth n.  In the list monad, it enumerates them all; in 'Sampler', it draws one.
-inferenceOf :: MonadChoice m => Nat -> m Inference
-inferenceOf n = do
+-- | The (premise, conclusion) of one side.  The premise entails the conclusion by monotonicity
+-- when it has the subset in an upward position, or the superset in a downward one;
+-- the other way round when the side is violated.
+orient :: Monotonicity -> Bool -> Subsumption -> ([Token], [Token])
+orient mono violated sub
+  | (mono == Upward) /= violated = (subset sub, superset sub)
+  | otherwise                    = (superset sub, subset sub)
+
+-- | Inferences of depth n with one of the given violations.  In the list monad, it enumerates
+-- them all; in 'Sampler', it draws one.  The subject side is in the left argument of the
+-- quantifier, and the object side in the right one.
+inferenceOf :: MonadChoice m => [Violation] -> Nat -> m Inference
+inferenceOf violations n = do
   sbjS <- subsumption n relations1
   objS <- subsumption n relations2
   guard $ phenomenon sbjS /= phenomenon objS
   guard $ gapCN sbjS == gapCN objS 
   Quantifier qname left right <- choose quantifiers
-  label <- choose [J.YES, J.UNKNOWN]
-  let (sbjset1, sbjset2, objset1, objset2) = 
-        case (label, left, right) of
-          (YES, Upward, Upward)     -> (subset, superset, subset, superset)
-          (YES, Upward, Downward)   -> (subset, superset, superset, subset)
-          (YES, Downward, Upward)   -> (superset, subset, subset, superset)
-          (YES, Downward, Downward) -> (superset, subset, superset, subset)
-          (_, Upward, Upward)     -> (superset, subset, superset, subset)
-          (_, Upward, Downward)   -> (superset, subset, subset, superset)
-          (_, Downward, Upward)   -> (subset, superset, superset, subset)
-          (_, Downward, Downward) -> (subset, superset, subset, superset)
+  v <- choose violations
+  let (sbjset1, sbjset2) = orient left  (v `elem` [SubjectSide, BothSides]) sbjS
+      (objset1, objset2) = orient right (v `elem` [ObjectSide, BothSides]) objS
   return $ Inference 
              (lv sbjS) 
              [phenomenon sbjS,phenomenon objS] 
-             label
-             (qname:(cn2text $ gapCN sbjS):("that"):(sbjset1 sbjS) ++ (objset1 objS))
-             (qname:(cn2text $ gapCN sbjS):("that"):(sbjset2 sbjS) ++ (objset2 objS))
+             (if v == NoSide then J.YES else J.UNKNOWN)
+             v
+             (qname:(cn2text $ gapCN sbjS):("that"):sbjset1 ++ objset1)
+             (qname:(cn2text $ gapCN sbjS):("that"):sbjset2 ++ objset2)
 
 -- | The draws by 'Sampler' are uniform over 'infOf' when the lengths of the lists chosen from
 -- do not depend on the earlier choices.  The only list whose length could vary is that of the
@@ -216,9 +229,13 @@ samplingIsUniform = all sameCount [relations1, relations2]
 -- from the seed.  The list ends early when 10,000 draws in a row are all duplicates,
 -- which happens when the depth has fewer inferences than requested.
 sampleInfOf :: Int -> Nat -> [Inference]
-sampleInfOf seed n = go Set.empty (0::Int) (mkStdGen seed)
+sampleInfOf = sampleInfOfWith [NoSide, BothSides]
+
+-- | 'sampleInfOf' with the given violations (each drawn with the same probability).
+sampleInfOfWith :: [Violation] -> Int -> Nat -> [Inference]
+sampleInfOfWith violations seed n = go Set.empty (0::Int) (mkStdGen seed)
   where
-    sampler = inferenceOf n :: Sampler Inference
+    sampler = inferenceOf violations n :: Sampler Inference
     go :: Set.Set (T.Text, T.Text, String) -> Int -> StdGen -> [Inference]
     go seen dups g
       | dups >= 10000 = []
@@ -241,6 +258,11 @@ inference2jsem Inference{..} = T.concat [
   tokens2Text conclusion,
   "</script></h></problem>"
   ]
+
+-- | 'inference2jsem' with the violation added to the phenomena (e.g. "SubjectSide"), for analysis.
+-- The problem shown to a model (premise, hypothesis, answer) is the same.
+inference2jsemWithViolation :: Inference -> T.Text
+inference2jsemWithViolation (Inference l ps lab v p c) = inference2jsem (Inference l (ps ++ [T.pack $ show v]) lab v p c)
 
 inference2prompt :: Inference -> T.Text
 inference2prompt Inference{..} = T.concat [
